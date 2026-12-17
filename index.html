@@ -1,0 +1,711 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gem Quest 3D</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; font-family: system-ui, "Hiragino Sans", sans-serif; }
+  canvas { display: block; }
+  #hud { position: fixed; top: 14px; left: 14px; color: #fff; text-shadow: 0 1px 3px #000; font-size: 16px; pointer-events: none; }
+  #hud .row { margin-bottom: 6px; }
+  #hpbar { width: 200px; height: 14px; background: rgba(0,0,0,.5); border: 2px solid #fff; border-radius: 4px; overflow: hidden; }
+  #hpfill { height: 100%; width: 100%; background: linear-gradient(90deg, #e33, #f93); transition: width .15s; }
+  #crosshair { position: fixed; left: 50%; top: 50%; width: 18px; height: 18px; transform: translate(-50%, -50%); pointer-events: none; }
+  #crosshair::before, #crosshair::after { content: ""; position: absolute; background: #fff; box-shadow: 0 0 2px #000; }
+  #crosshair::before { left: 8px; top: 0; width: 2px; height: 18px; }
+  #crosshair::after { top: 8px; left: 0; height: 2px; width: 18px; }
+  #radar { position: fixed; right: 14px; top: 14px; width: 170px; height: 170px; border-radius: 50%; background: rgba(0,20,10,.45); border: 2px solid rgba(255,255,255,.6); pointer-events: none; }
+  #msg { position: fixed; top: 22%; width: 100%; text-align: center; color: #fff; font-size: 26px; font-weight: bold; text-shadow: 0 2px 6px #000; pointer-events: none; opacity: 0; transition: opacity .3s; }
+  #damage { position: fixed; inset: 0; pointer-events: none; background: radial-gradient(ellipse at center, transparent 50%, rgba(255,0,0,.7)); opacity: 0; }
+  #overlay { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.55); color: #fff; }
+  .panel { background: rgba(20,30,50,.9); padding: 28px 40px; border-radius: 14px; text-align: center; max-width: 520px; box-shadow: 0 8px 30px rgba(0,0,0,.5); }
+  .panel h1 { margin: 0 0 10px; font-size: 34px; color: #ffd84a; }
+  .panel table { margin: 14px auto; text-align: left; border-collapse: collapse; }
+  .panel td { padding: 3px 10px; }
+  .panel td:first-child { color: #9cf; font-weight: bold; text-align: right; }
+  .panel button { margin-top: 12px; font-size: 20px; padding: 10px 28px; border: 0; border-radius: 8px; background: #ffd84a; color: #222; font-weight: bold; cursor: pointer; }
+  .panel button:hover { background: #ffe57d; }
+</style>
+<script type="importmap">
+{ "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
+</script>
+</head>
+<body>
+<div id="hud">
+  <div class="row"><div id="hpbar"><div id="hpfill"></div></div></div>
+  <div class="row">💎 宝石: <span id="gems">0</span> / <span id="gemsTotal">0</span></div>
+  <div class="row">👾 撃破: <span id="kills">0</span></div>
+  <div class="row">⭐ スコア: <span id="score">0</span></div>
+  <div class="row">⏱ <span id="time">0.0</span> 秒</div>
+</div>
+<canvas id="radar" width="170" height="170"></canvas>
+<div id="crosshair"></div>
+<div id="msg"></div>
+<div id="damage"></div>
+<div id="overlay">
+  <div class="panel" id="panel">
+    <h1>Gem Quest 3D</h1>
+    <p>フィールドに散らばった<b>宝石</b>をすべて集めて、<br>中央の塔の上にある<b>ゴール</b>を目指そう！<br>うろつく敵は弾で撃退できる。</p>
+    <table>
+      <tr><td>WASD / 矢印</td><td>移動</td></tr>
+      <tr><td>マウス</td><td>視点</td></tr>
+      <tr><td>Space</td><td>ジャンプ</td></tr>
+      <tr><td>クリック</td><td>弾を発射</td></tr>
+      <tr><td>Shift</td><td>ダッシュ</td></tr>
+      <tr><td>Esc</td><td>一時停止</td></tr>
+    </table>
+    <button id="startBtn">クリックでスタート</button>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+
+// ---------- 基本セットアップ ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x8cc4f0);
+scene.fog = new THREE.Fog(0x8cc4f0, 35, 120);
+
+const camera = new THREE.PerspectiveCamera(75, innerWidth / innerHeight, 0.1, 300);
+camera.rotation.order = 'YXZ';
+scene.add(camera);
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x446633, 0.9));
+const sun = new THREE.DirectionalLight(0xfff4e0, 1.8);
+sun.position.set(30, 60, 20);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -60, right: 60, top: 60, bottom: -60, near: 1, far: 160 });
+scene.add(sun);
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+// 決定的な乱数（毎回同じマップ）
+let seed = 20261217;
+const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const rr = (a, b) => a + rand() * (b - a);
+
+// ---------- サウンド ----------
+let actx = null;
+function beep(freq, dur, type = 'square', vol = 0.08, slide = 1) {
+  if (!actx) return;
+  const t = actx.currentTime;
+  const o = actx.createOscillator(), g = actx.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(freq, t);
+  if (slide !== 1) o.frequency.exponentialRampToValueAtTime(Math.max(30, freq * slide), t + dur);
+  g.gain.setValueAtTime(vol, t);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(actx.destination);
+  o.start(t); o.stop(t + dur);
+}
+
+// ---------- ワールド ----------
+const HALF = 50;
+const solids = []; // { min, max }
+
+function groundTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const g = c.getContext('2d');
+  g.fillStyle = '#5c9c48'; g.fillRect(0, 0, 128, 128);
+  g.fillStyle = '#54913f'; g.fillRect(0, 0, 64, 64); g.fillRect(64, 64, 64, 64);
+  g.strokeStyle = 'rgba(0,0,0,0.12)'; g.lineWidth = 2; g.strokeRect(0, 0, 128, 128);
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(HALF, HALF);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 8;
+  return t;
+}
+const ground = new THREE.Mesh(
+  new THREE.PlaneGeometry(HALF * 2, HALF * 2),
+  new THREE.MeshStandardMaterial({ map: groundTexture() })
+);
+ground.rotation.x = -Math.PI / 2;
+ground.receiveShadow = true;
+scene.add(ground);
+
+const matCache = {};
+function mat(color) {
+  return matCache[color] ??= new THREE.MeshStandardMaterial({ color, roughness: 0.8 });
+}
+// x,z = 中心、y = 底面
+function addBox(x, y, z, w, h, d, color) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat(color));
+  m.position.set(x, y + h / 2, z);
+  m.castShadow = m.receiveShadow = true;
+  scene.add(m);
+  const b = { min: new THREE.Vector3(x - w / 2, y, z - d / 2), max: new THREE.Vector3(x + w / 2, y + h, z + d / 2) };
+  solids.push(b);
+  return b;
+}
+function boxFree(x, z, w, d, margin) {
+  return !solids.some(b =>
+    x + w / 2 + margin > b.min.x && x - w / 2 - margin < b.max.x &&
+    z + d / 2 + margin > b.min.z && z - d / 2 - margin < b.max.z);
+}
+
+// 外壁
+addBox(0, 0, -HALF, HALF * 2, 4, 1, 0x7a6a5a);
+addBox(0, 0, HALF, HALF * 2, 4, 1, 0x7a6a5a);
+addBox(-HALF, 0, 0, 1, 4, HALF * 2, 0x7a6a5a);
+addBox(HALF, 0, 0, 1, 4, HALF * 2, 0x7a6a5a);
+
+// 階段付きの塔：頂上の座標を返す
+const STEP = 0.9;
+function tower(x, z, dx, dz, steps, color, topColor) {
+  for (let i = 0; i < steps; i++) {
+    addBox(x + dx * i * 2, 0, z + dz * i * 2, 2.05, (i + 1) * STEP, 2.05, i % 2 ? color : topColor);
+  }
+  const cx = x + dx * (steps * 2 + 1), cz = z + dz * (steps * 2 + 1);
+  const h = (steps + 1) * STEP;
+  addBox(cx, 0, cz, 4, h, 4, topColor);
+  return new THREE.Vector3(cx, h, cz);
+}
+
+const towerTops = [
+  tower(-40, -8, 0, -1, 6, 0x8a7fb0, 0xa89cd0),
+  tower(40, 8, 0, 1, 6, 0xb07f7f, 0xd09c9c),
+  tower(8, -40, 1, 0, 7, 0x7fa0b0, 0x9cc0d0),
+  tower(-8, 40, -1, 0, 7, 0xb0a07f, 0xd0c09c),
+];
+// 中央のゴール塔
+const goalTop = tower(0, 12, 0, -1, 6, 0x666677, 0x8888a0);
+
+// 木（幹に当たり判定）
+function addTree(x, z) {
+  const s = rr(0.8, 1.4);
+  addBox(x, 0, z, 0.6 * s, 2.2 * s, 0.6 * s, 0x6b4a2f);
+  const leaves = new THREE.Mesh(new THREE.ConeGeometry(1.6 * s, 3.2 * s, 8), mat(0x2f7d3a));
+  leaves.position.set(x, 3.4 * s, z);
+  leaves.castShadow = true;
+  scene.add(leaves);
+}
+
+// ランダムな木箱（ジャンプで乗れる高さ）
+const crateColors = [0xc8964b, 0xb5803a, 0xd6a65e, 0x9a7a55];
+const crates = [];
+for (let tries = 0; crates.length < 34 && tries < 2000; tries++) {
+  const w = rr(1.6, 4.5), d = rr(1.6, 4.5), h = rr(0.6, 1.25);
+  const x = rr(-HALF + 4, HALF - 4), z = rr(-HALF + 4, HALF - 4);
+  if (Math.hypot(x, z - 32) < 6) continue; // スタート地点を空ける
+  if (!boxFree(x, z, w, d, 2.2)) continue;
+  crates.push(addBox(x, 0, z, w, h, d, crateColors[crates.length % 4]));
+}
+for (let i = 0, tries = 0; i < 18 && tries < 2000; tries++) {
+  const x = rr(-HALF + 3, HALF - 3), z = rr(-HALF + 3, HALF - 3);
+  if (Math.hypot(x, z - 32) < 6 || !boxFree(x, z, 1, 1, 2.5)) continue;
+  addTree(x, z); i++;
+}
+
+// ---------- 宝石 ----------
+const gems = [];
+const gemGeo = new THREE.OctahedronGeometry(0.45);
+function addGem(p, color) {
+  const m = new THREE.Mesh(gemGeo, new THREE.MeshStandardMaterial({
+    color, emissive: color, emissiveIntensity: 0.6, metalness: 0.3, roughness: 0.2 }));
+  m.position.set(p.x, p.y + 1.0, p.z);
+  m.castShadow = true;
+  scene.add(m);
+  gems.push({ mesh: m, base: m.position.y, phase: rand() * 6 });
+}
+const gemColors = [0x40e0ff, 0xff4fd8, 0x7dff4f, 0xffd84a];
+towerTops.forEach((p, i) => addGem(p, gemColors[i % 4]));
+const shuffled = crates.slice().sort(() => rand() - 0.5);
+const gemCrates = [];
+for (const c of shuffled) {
+  const cx = (c.min.x + c.max.x) / 2, cz = (c.min.z + c.max.z) / 2;
+  if (gemCrates.some(o => Math.hypot(o.x - cx, o.z - cz) < 20)) continue;
+  gemCrates.push(new THREE.Vector3(cx, c.max.y, cz));
+  if (gemCrates.length === 4) break;
+}
+gemCrates.forEach((p, i) => addGem(p, gemColors[(i + 2) % 4]));
+const GEM_TOTAL = gems.length;
+document.getElementById('gemsTotal').textContent = GEM_TOTAL;
+
+// ---------- ゴール ----------
+const goal = new THREE.Group();
+goal.position.copy(goalTop);
+const goalRingMat = new THREE.MeshStandardMaterial({ color: 0x555555, emissive: 0x000000 });
+const ring = new THREE.Mesh(new THREE.TorusGeometry(1.1, 0.15, 12, 40), goalRingMat);
+ring.position.y = 1.5;
+goal.add(ring);
+const goalCoreMat = new THREE.MeshBasicMaterial({ color: 0x44ff88, transparent: true, opacity: 0, side: THREE.DoubleSide });
+const core = new THREE.Mesh(new THREE.CircleGeometry(1.0, 32), goalCoreMat);
+core.position.y = 1.5;
+goal.add(core);
+const pad = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 1.4, 0.12, 32), goalRingMat);
+pad.position.y = 0.06;
+goal.add(pad);
+scene.add(goal);
+let goalOpen = false;
+
+// ---------- 銃（カメラに固定） ----------
+const gun = new THREE.Group();
+const gunBody = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.11, 0.38), new THREE.MeshStandardMaterial({ color: 0x6a7686, emissive: 0x2a3340, metalness: 0.6, roughness: 0.4 }));
+const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.4, 12), new THREE.MeshStandardMaterial({ color: 0x22aaff, emissive: 0x0066aa }));
+barrel.rotation.x = Math.PI / 2;
+barrel.position.set(0, 0.03, -0.35);
+gun.add(gunBody, barrel);
+gun.position.set(0.2, -0.19, -0.75);
+camera.add(gun);
+
+// ---------- プレイヤー ----------
+const GRAVITY = 24, JUMP = 8.6;
+const player = {
+  pos: new THREE.Vector3(0, 0, 34), vel: new THREE.Vector3(),
+  r: 0.4, h: 1.7, onGround: false, hp: 100, invuln: 0,
+};
+let yaw = 0, pitch = 0;
+
+// ---------- 当たり判定 ----------
+function overlaps(p, r, h, b) {
+  return p.x + r > b.min.x && p.x - r < b.max.x &&
+         p.z + r > b.min.z && p.z - r < b.max.z &&
+         p.y + h > b.min.y && p.y < b.max.y;
+}
+function resolve(e, axis, delta) {
+  for (const b of solids) {
+    if (!overlaps(e.pos, e.r, e.h, b)) continue;
+    if (axis === 'y') {
+      if (delta <= 0) { e.pos.y = b.max.y; e.onGround = true; }
+      else e.pos.y = b.min.y - e.h;
+      e.vel.y = 0;
+    } else {
+      e.pos[axis] = delta > 0 ? b.min[axis] - e.r - 0.001 : b.max[axis] + e.r + 0.001;
+      e.blocked = true;
+    }
+  }
+}
+function moveEntity(e, dt) {
+  e.vel.y -= GRAVITY * dt;
+  e.onGround = false;
+  e.blocked = false;
+  const dx = e.vel.x * dt, dz = e.vel.z * dt, dy = e.vel.y * dt;
+  e.pos.x += dx; resolve(e, 'x', dx);
+  e.pos.z += dz; resolve(e, 'z', dz);
+  e.pos.y += dy; resolve(e, 'y', dy);
+  if (e.pos.y <= 0) { e.pos.y = 0; e.vel.y = 0; e.onGround = true; }
+}
+function pointInSolid(p) {
+  if (p.y < 0) return true;
+  return solids.some(b => p.x > b.min.x && p.x < b.max.x && p.y > b.min.y && p.y < b.max.y && p.z > b.min.z && p.z < b.max.z);
+}
+
+// ---------- 敵 ----------
+const enemies = [];
+const eyeWhite = new THREE.MeshStandardMaterial({ color: 0xffffff });
+const eyeBlack = new THREE.MeshBasicMaterial({ color: 0x111111 });
+function spawnEnemy(x, z) {
+  const g = new THREE.Group();
+  const bodyMat = new THREE.MeshStandardMaterial({ color: 0xd43838, emissive: 0x000000, roughness: 0.5 });
+  const body = new THREE.Mesh(new THREE.SphereGeometry(0.7, 20, 14), bodyMat);
+  body.position.y = 0.8;
+  body.castShadow = true;
+  for (const s of [-1, 1]) {
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.17, 12, 8), eyeWhite);
+    eye.position.set(s * 0.25, 0.18, 0.58);
+    const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 6), eyeBlack);
+    pupil.position.z = 0.12;
+    eye.add(pupil);
+    body.add(eye);
+  }
+  const horn = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.5, 8), new THREE.MeshStandardMaterial({ color: 0x331111 }));
+  horn.position.y = 0.75;
+  body.add(horn);
+  g.add(body);
+  g.position.set(x, 0, z);
+  scene.add(g);
+  enemies.push({
+    group: g, body, bodyMat, pos: g.position, vel: new THREE.Vector3(),
+    r: 0.7, h: 1.5, hp: 3, onGround: false, blocked: false,
+    target: null, wanderTimer: 0, shootTimer: rr(1.5, 3.5), flash: 0, phase: rand() * 6,
+  });
+}
+function randomFarPoint(minDist) {
+  for (let i = 0; i < 200; i++) {
+    const x = rr(-HALF + 4, HALF - 4), z = rr(-HALF + 4, HALF - 4);
+    if (Math.hypot(x - player.pos.x, z - player.pos.z) < minDist) continue;
+    if (!boxFree(x, z, 1.6, 1.6, 0.3)) continue;
+    return [x, z];
+  }
+  return [0, -30];
+}
+const MAX_ENEMIES = 9;
+for (let i = 0; i < MAX_ENEMIES; i++) spawnEnemy(...randomFarPoint(18));
+let respawnTimers = [];
+
+// ---------- 弾・パーティクル ----------
+const bullets = [];
+const enemyShots = [];
+const particles = [];
+const bulletGeo = new THREE.SphereGeometry(0.1, 8, 6);
+const bulletMat = new THREE.MeshBasicMaterial({ color: 0x66ddff });
+const shotGeo = new THREE.SphereGeometry(0.22, 10, 8);
+const shotMat = new THREE.MeshBasicMaterial({ color: 0xff8a2a });
+const partGeo = new THREE.BoxGeometry(0.15, 0.15, 0.15);
+
+function burst(pos, color, n = 14, speed = 6) {
+  const m = new THREE.MeshBasicMaterial({ color });
+  for (let i = 0; i < n; i++) {
+    const p = new THREE.Mesh(partGeo, m);
+    p.position.copy(pos);
+    scene.add(p);
+    particles.push({ mesh: p, vel: new THREE.Vector3(rr(-1, 1), rr(0.2, 1.4), rr(-1, 1)).multiplyScalar(speed), life: rr(0.4, 0.9) });
+  }
+}
+
+let recoil = 0, fireCooldown = 0;
+function shoot() {
+  if (fireCooldown > 0) return;
+  fireCooldown = 0.16;
+  const dir = new THREE.Vector3();
+  camera.getWorldDirection(dir);
+  const start = camera.position.clone().addScaledVector(dir, 0.6);
+  const m = new THREE.Mesh(bulletGeo, bulletMat);
+  m.position.copy(start);
+  scene.add(m);
+  bullets.push({ mesh: m, vel: dir.multiplyScalar(45), life: 1.6 });
+  recoil = 1;
+  beep(880, 0.08, 'square', 0.05, 0.4);
+}
+
+// ---------- HUD ----------
+const $ = id => document.getElementById(id);
+const hud = { hp: $('hpfill'), gems: $('gems'), kills: $('kills'), score: $('score'), time: $('time') };
+let collected = 0, kills = 0, score = 0, elapsed = 0;
+let msgTimer = 0;
+function showMsg(text, sec = 2.2) {
+  $('msg').textContent = text;
+  $('msg').style.opacity = 1;
+  msgTimer = sec;
+}
+let damageFlash = 0;
+function hurt(amount, from) {
+  if (player.invuln > 0 || state !== 'playing') return;
+  player.hp = Math.max(0, player.hp - amount);
+  player.invuln = 0.7;
+  damageFlash = 1;
+  beep(160, 0.25, 'sawtooth', 0.12, 0.5);
+  if (from) {
+    const k = player.pos.clone().sub(from).setY(0).normalize().multiplyScalar(9);
+    player.vel.x = k.x; player.vel.z = k.z; player.vel.y = 5;
+  }
+  if (player.hp <= 0) endGame(false);
+}
+
+const radar = $('radar').getContext('2d');
+function drawRadar() {
+  const S = 170, C = S / 2, range = 45, k = (C - 6) / range;
+  radar.clearRect(0, 0, S, S);
+  radar.strokeStyle = 'rgba(255,255,255,.2)';
+  radar.beginPath(); radar.arc(C, C, C / 2, 0, Math.PI * 2); radar.stroke();
+  const fx = -Math.sin(yaw), fz = -Math.cos(yaw), rx = Math.cos(yaw), rz = -Math.sin(yaw);
+  const dot = (p, color, size) => {
+    const dx = p.x - player.pos.x, dz = p.z - player.pos.z;
+    let sx = (dx * rx + dz * rz) * k, sy = -(dx * fx + dz * fz) * k;
+    const len = Math.hypot(sx, sy);
+    if (len > C - 6) { sx *= (C - 6) / len; sy *= (C - 6) / len; }
+    radar.fillStyle = color;
+    radar.beginPath(); radar.arc(C + sx, C + sy, size, 0, Math.PI * 2); radar.fill();
+  };
+  for (const g of gems) dot(g.mesh.position, '#ffe94a', 4);
+  for (const e of enemies) dot(e.pos, '#ff4040', 3.5);
+  dot(goal.position, goalOpen ? '#44ff88' : '#999', 5);
+  radar.fillStyle = '#fff';
+  radar.beginPath(); radar.moveTo(C, C - 8); radar.lineTo(C - 6, C + 6); radar.lineTo(C + 6, C + 6); radar.closePath(); radar.fill();
+}
+
+// ---------- 入力 ----------
+const keys = {};
+addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (e.code === 'Space') e.preventDefault();
+});
+addEventListener('keyup', e => { keys[e.code] = false; });
+addEventListener('mousemove', e => {
+  if (state !== 'playing') return;
+  yaw -= e.movementX * 0.0022;
+  pitch -= e.movementY * 0.0022;
+  pitch = Math.max(-1.5, Math.min(1.5, pitch));
+});
+addEventListener('mousedown', e => {
+  if (state === 'playing' && e.button === 0) { mouseDown = true; shoot(); }
+});
+addEventListener('mouseup', () => { mouseDown = false; });
+let mouseDown = false;
+
+let state = 'menu'; // menu | playing | paused | over
+const overlay = $('overlay'), panel = $('panel');
+function lock() {
+  if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
+  const p = renderer.domElement.requestPointerLock();
+  if (p && p.catch) p.catch(() => {});
+}
+$('startBtn').addEventListener('click', lock);
+document.addEventListener('pointerlockchange', () => {
+  if (document.pointerLockElement === renderer.domElement) {
+    if (state === 'menu' || state === 'paused') { state = 'playing'; overlay.style.display = 'none'; }
+  } else if (state === 'playing') {
+    state = 'paused';
+    panel.innerHTML = '<h1>一時停止</h1><p>クリックで再開</p><button id="resume">再開</button>';
+    overlay.style.display = 'flex';
+    $('resume').addEventListener('click', lock);
+  }
+});
+
+function endGame(win) {
+  state = 'over';
+  document.exitPointerLock();
+  const bonus = win ? Math.max(0, Math.round(3000 - elapsed * 10)) + player.hp * 5 : 0;
+  score += bonus;
+  panel.innerHTML = win
+    ? `<h1>🎉 ゴール！</h1><p>タイム: <b>${elapsed.toFixed(1)} 秒</b><br>撃破数: ${kills}<br>残りHP: ${player.hp}<br>タイムボーナス込みスコア: <b>${score}</b></p><button id="again">もう一度遊ぶ</button>`
+    : `<h1 style="color:#ff6a6a">ゲームオーバー</h1><p>宝石: ${collected} / ${GEM_TOTAL}<br>撃破数: ${kills}<br>スコア: ${score}</p><button id="again">リトライ</button>`;
+  overlay.style.display = 'flex';
+  $('again').addEventListener('click', () => location.reload());
+  if (win) [523, 659, 784, 1047].forEach((f, i) => setTimeout(() => beep(f, 0.25, 'triangle', 0.1), i * 140));
+}
+
+// ---------- 更新 ----------
+const tmp = new THREE.Vector3();
+let bobT = 0;
+
+function updatePlayer(dt) {
+  const fwd = tmp.set(-Math.sin(yaw), 0, -Math.cos(yaw));
+  const right = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+  const wish = new THREE.Vector3();
+  if (keys.KeyW || keys.ArrowUp) wish.add(fwd);
+  if (keys.KeyS || keys.ArrowDown) wish.sub(fwd);
+  if (keys.KeyD || keys.ArrowRight) wish.add(right);
+  if (keys.KeyA || keys.ArrowLeft) wish.sub(right);
+  const speed = (keys.ShiftLeft || keys.ShiftRight) ? 11 : 7;
+  if (wish.lengthSq() > 0) wish.normalize().multiplyScalar(speed);
+  const accel = player.onGround ? 12 : 4;
+  const a = Math.min(1, accel * dt);
+  player.vel.x += (wish.x - player.vel.x) * a;
+  player.vel.z += (wish.z - player.vel.z) * a;
+  if (keys.Space && player.onGround) { player.vel.y = JUMP; beep(420, 0.12, 'triangle', 0.05, 1.8); }
+  moveEntity(player, dt);
+  player.invuln = Math.max(0, player.invuln - dt);
+
+  const moving = player.onGround && wish.lengthSq() > 0;
+  bobT += moving ? dt * speed * 1.4 : 0;
+  camera.position.set(player.pos.x, player.pos.y + 1.55 + (moving ? Math.sin(bobT) * 0.05 : 0), player.pos.z);
+  camera.rotation.set(pitch, yaw, 0);
+
+  fireCooldown -= dt;
+  if (mouseDown) shoot();
+  recoil = Math.max(0, recoil - dt * 8);
+  gun.position.set(0.2, -0.19 + (moving ? Math.abs(Math.sin(bobT)) * 0.02 : 0), -0.75 + recoil * 0.08);
+  gun.rotation.x = recoil * 0.15;
+}
+
+function updateEnemies(dt, t) {
+  for (const e of enemies) {
+    const dx = player.pos.x - e.pos.x, dz = player.pos.z - e.pos.z;
+    const dist = Math.hypot(dx, dz);
+    let dirX, dirZ, speed;
+    if (dist < 15) {
+      dirX = dx / dist; dirZ = dz / dist; speed = 3.4;
+    } else {
+      e.wanderTimer -= dt;
+      if (!e.target || e.wanderTimer <= 0 || Math.hypot(e.target[0] - e.pos.x, e.target[1] - e.pos.z) < 1.5) {
+        e.target = [rr(-HALF + 4, HALF - 4), rr(-HALF + 4, HALF - 4)];
+        e.wanderTimer = rr(3, 7);
+      }
+      const tx = e.target[0] - e.pos.x, tz = e.target[1] - e.pos.z, tl = Math.hypot(tx, tz) || 1;
+      dirX = tx / tl; dirZ = tz / tl; speed = 2;
+    }
+    e.vel.x = dirX * speed; e.vel.z = dirZ * speed;
+    moveEntity(e, dt);
+    if (e.blocked && e.onGround) {
+      e.vel.y = 7.5; // 障害物があったらジャンプ
+      if (dist >= 15) e.wanderTimer = 0;
+    }
+    e.group.rotation.y = Math.atan2(dirX, dirZ);
+    e.body.position.y = 0.8 + Math.abs(Math.sin(t * 6 + e.phase)) * 0.15;
+    e.flash = Math.max(0, e.flash - dt * 5);
+    e.bodyMat.emissive.setRGB(e.flash, e.flash, e.flash);
+
+    // 接触ダメージ
+    const dy = (player.pos.y + 0.9) - (e.pos.y + 0.8);
+    if (dist < 1.1 && Math.abs(dy) < 1.4) hurt(15, e.pos);
+
+    // 射撃
+    if (dist < 22) {
+      e.shootTimer -= dt;
+      if (e.shootTimer <= 0) {
+        e.shootTimer = rr(2, 3.5);
+        const start = new THREE.Vector3(e.pos.x, e.pos.y + 0.9, e.pos.z);
+        const target = new THREE.Vector3(player.pos.x, player.pos.y + 1.1, player.pos.z);
+        const v = target.sub(start).normalize().multiplyScalar(13);
+        const m = new THREE.Mesh(shotGeo, shotMat);
+        m.position.copy(start);
+        scene.add(m);
+        enemyShots.push({ mesh: m, vel: v, life: 3 });
+      }
+    }
+  }
+  // 敵のリスポーン
+  respawnTimers = respawnTimers.filter(rt => {
+    rt.t -= dt;
+    if (rt.t <= 0 && enemies.length < MAX_ENEMIES) { spawnEnemy(...randomFarPoint(25)); return false; }
+    return rt.t > 0;
+  });
+}
+
+function updateBullets(dt) {
+  for (let i = bullets.length - 1; i >= 0; i--) {
+    const b = bullets[i];
+    b.life -= dt;
+    let dead = b.life <= 0;
+    // 2分割で移動して取りこぼしを防ぐ
+    for (let s = 0; s < 2 && !dead; s++) {
+      b.mesh.position.addScaledVector(b.vel, dt / 2);
+      if (pointInSolid(b.mesh.position)) { burst(b.mesh.position, 0x66ddff, 4, 2); dead = true; break; }
+      for (let j = enemies.length - 1; j >= 0; j--) {
+        const e = enemies[j];
+        tmp.set(e.pos.x, e.pos.y + e.body.position.y, e.pos.z);
+        if (tmp.distanceTo(b.mesh.position) < 0.85) {
+          dead = true;
+          e.hp--; e.flash = 1;
+          beep(300, 0.08, 'square', 0.06, 0.6);
+          if (e.hp <= 0) {
+            burst(tmp, 0xff4040, 20, 7);
+            scene.remove(e.group);
+            enemies.splice(j, 1);
+            kills++; score += 100;
+            respawnTimers.push({ t: 12 });
+            beep(120, 0.35, 'sawtooth', 0.1, 0.3);
+          }
+          break;
+        }
+      }
+    }
+    if (dead) { scene.remove(b.mesh); bullets.splice(i, 1); }
+  }
+  for (let i = enemyShots.length - 1; i >= 0; i--) {
+    const s = enemyShots[i];
+    s.life -= dt;
+    s.mesh.position.addScaledVector(s.vel, dt);
+    let dead = s.life <= 0 || pointInSolid(s.mesh.position);
+    tmp.set(player.pos.x, player.pos.y + 1.0, player.pos.z);
+    if (!dead && tmp.distanceTo(s.mesh.position) < 0.65) {
+      hurt(10, s.mesh.position);
+      dead = true;
+    }
+    if (dead) { burst(s.mesh.position, 0xff8a2a, 5, 2); scene.remove(s.mesh); enemyShots.splice(i, 1); }
+  }
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.life -= dt;
+    p.vel.y -= GRAVITY * 0.6 * dt;
+    p.mesh.position.addScaledVector(p.vel, dt);
+    p.mesh.rotation.x += dt * 8; p.mesh.rotation.y += dt * 6;
+    p.mesh.scale.setScalar(Math.max(0.01, p.life * 1.5));
+    if (p.life <= 0) { scene.remove(p.mesh); particles.splice(i, 1); }
+  }
+}
+
+function updateWorld(dt, t) {
+  for (let i = gems.length - 1; i >= 0; i--) {
+    const g = gems[i];
+    g.mesh.rotation.y += dt * 2;
+    g.mesh.position.y = g.base + Math.sin(t * 2 + g.phase) * 0.2;
+    tmp.set(player.pos.x, player.pos.y + 0.9, player.pos.z);
+    if (tmp.distanceTo(g.mesh.position) < 1.3) {
+      burst(g.mesh.position, g.mesh.material.color.getHex(), 16, 4);
+      scene.remove(g.mesh);
+      gems.splice(i, 1);
+      collected++; score += 50;
+      [660, 880, 1320].forEach((f, k) => setTimeout(() => beep(f, 0.12, 'triangle', 0.08), k * 70));
+      if (collected === GEM_TOTAL) {
+        goalOpen = true;
+        goalRingMat.color.set(0x44ff88);
+        goalRingMat.emissive.set(0x22aa55);
+        showMsg('すべての宝石を集めた！中央の塔のゴールが開いた！', 3.5);
+      } else {
+        showMsg(`宝石ゲット！ あと ${GEM_TOTAL - collected} 個`);
+      }
+    }
+  }
+  ring.rotation.y += dt * (goalOpen ? 2 : 0.3);
+  core.rotation.y = ring.rotation.y;
+  goalCoreMat.opacity = goalOpen ? 0.45 + Math.sin(t * 4) * 0.2 : 0;
+
+  const gd = Math.hypot(player.pos.x - goal.position.x, player.pos.z - goal.position.z);
+  if (gd < 1.5 && Math.abs(player.pos.y - goal.position.y) < 1) {
+    if (goalOpen) endGame(true);
+    else if (msgTimer <= 0) showMsg(`ゴールは閉じている… 宝石 ${collected} / ${GEM_TOTAL}`);
+  }
+}
+
+function updateHUD(dt) {
+  hud.hp.style.width = player.hp + '%';
+  hud.gems.textContent = collected;
+  hud.kills.textContent = kills;
+  hud.score.textContent = score;
+  hud.time.textContent = elapsed.toFixed(1);
+  if (msgTimer > 0) { msgTimer -= dt; if (msgTimer <= 0) $('msg').style.opacity = 0; }
+  damageFlash = Math.max(0, damageFlash - dt * 2.5);
+  $('damage').style.opacity = damageFlash;
+  drawRadar();
+}
+
+// ---------- ループ ----------
+const clock = new THREE.Clock();
+let t = 0;
+function loop() {
+  requestAnimationFrame(loop);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (state === 'playing') {
+    t += dt; elapsed += dt;
+    updatePlayer(dt);
+    updateEnemies(dt, t);
+    updateBullets(dt);
+    updateWorld(dt, t);
+    updateHUD(dt);
+  } else if (state === 'menu') {
+    // タイトル画面：ゆっくり回るカメラ
+    t += dt;
+    camera.position.set(Math.sin(t * 0.1) * 45, 22, Math.cos(t * 0.1) * 45);
+    camera.lookAt(0, 3, 0);
+  }
+  renderer.render(scene, camera);
+}
+camera.position.set(0, 22, 45);
+loop();
+drawRadar();
+
+// デバッグ用（コンソールから window.game.start() でポインターロックなしに開始）
+window.game = {
+  start() { state = 'playing'; overlay.style.display = 'none'; },
+  // 指定フレーム数だけシミュレーションを進める（テスト用）
+  tick(n = 60, dt = 1 / 60) {
+    for (let i = 0; i < n && state === 'playing'; i++) {
+      t += dt; elapsed += dt;
+      updatePlayer(dt); updateEnemies(dt, t); updateBullets(dt); updateWorld(dt, t); updateHUD(dt);
+    }
+    renderer.render(scene, camera);
+  },
+  aim(y, p) { yaw = y; pitch = p; },
+  get state() { return state; },
+  player, keys, enemies, gems, solids,
+};
+</script>
+</body>
+</html>
